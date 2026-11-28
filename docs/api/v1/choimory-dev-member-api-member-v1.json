@@ -3,7 +3,7 @@
   "info": {
     "title": "choimory-dev-member-api - member",
     "version": "v1",
-    "description": "회원(member) 도메인 API 명세서입니다. 회원가입과 토큰 재발급을 다룹니다.\n\n- 모든 응답은 공통 응답 객체(`code`, `name`, `message`, `data`)로 내려갑니다.\n- 비즈니스 예외(중복 등)는 `CommonException`으로 처리되어 `name`에 오류 코드명이 담기고 `data`는 null입니다.\n- 요청 값 검증 실패는 400이며 `data`에 실패한 필드 목록이 담깁니다."
+    "description": "회원(member) 도메인 API 명세서입니다. 회원가입, 토큰 재발급, 토큰 검증, 내정보 조회를 다룹니다.\n\n- 모든 응답은 공통 응답 객체(`code`, `name`, `message`, `data`)로 내려갑니다.\n- 비즈니스 예외(중복 등)는 `CommonException`으로 처리되어 `name`에 오류 코드명이 담기고 `data`는 null입니다.\n- 요청 값 검증 실패는 400이며 `data`에 실패한 필드 목록이 담깁니다."
   },
   "servers": [
     {
@@ -335,6 +335,217 @@
           }
         }
       }
+    },
+    "/v1/member/token/verify": {
+      "get": {
+        "tags": [
+          "member"
+        ],
+        "operationId": "verifyToken",
+        "summary": "토큰 검증",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "Access Token이 유효한지 확인합니다. 프론트 서버가 보호 페이지 요청마다 로그인 여부를 판단하는 용도입니다.\n\n- `Authorization: Bearer {accessToken}` 헤더가 필요하며 요청 본문은 없습니다.\n- 서명, 발급자, 만료, 토큰 종류(Access)와 로그아웃으로 블랙리스트에 오른 토큰인지 검증합니다.\n- DB를 조회하지 않고 Redis 블랙리스트만 확인하며 부수효과가 없습니다.\n- 토큰이 유효하면 200이고, 그렇지 않으면 401입니다. 만료는 `TOKEN_EXPIRED`(재발급 필요), 토큰 없음은 `UNAUTHORIZED`, 그 외는 `INVALID_TOKEN`입니다.\n- 브라우저뿐 아니라 서버-서버 호출도 가능합니다. (CORS는 브라우저 요청에만 적용)",
+        "responses": {
+          "200": {
+            "description": "유효한 Access Token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommonResponseMemberTokenVerifyResponse"
+                },
+                "examples": {
+                  "성공": {
+                    "summary": "유효한 토큰",
+                    "value": {
+                      "code": 200,
+                      "name": "OK",
+                      "message": "OK",
+                      "data": {
+                        "valid": true,
+                        "memberId": "0199f3a2-7c1e-7b52-9d3a-4f6e8a1b2c3d",
+                        "expiresAt": "2026-11-28T11:30:00Z",
+                        "expiresIn": 1799
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "검증 실패. 토큰이 없거나 만료되었거나 유효하지 않음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommonResponseError"
+                },
+                "examples": {
+                  "토큰 없음": {
+                    "summary": "Authorization 헤더가 없거나 Bearer 방식이 아님",
+                    "value": {
+                      "code": 401,
+                      "name": "UNAUTHORIZED",
+                      "message": "Unauthorized",
+                      "data": null
+                    }
+                  },
+                  "만료된 토큰": {
+                    "summary": "Access Token 만료. Refresh Token으로 재발급(`/v1/member/reissue`)해야 합니다.",
+                    "value": {
+                      "code": 401,
+                      "name": "TOKEN_EXPIRED",
+                      "message": "만료된 토큰입니다.",
+                      "data": null
+                    }
+                  },
+                  "유효하지 않은 토큰": {
+                    "summary": "서명 오류, Refresh Token을 보냄, 로그아웃한(블랙리스트) 토큰 등",
+                    "value": {
+                      "code": 401,
+                      "name": "INVALID_TOKEN",
+                      "message": "유효하지 않은 토큰입니다.",
+                      "data": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "서버 오류. 블랙리스트를 확인하는 Redis 장애 시에도 인증하지 않고 500으로 응답합니다. (fail-closed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommonResponseError"
+                },
+                "examples": {
+                  "서버 오류": {
+                    "summary": "처리되지 않은 서버 오류",
+                    "value": {
+                      "code": 500,
+                      "name": "INTERNAL_SERVER_ERROR",
+                      "message": "Internal Server Error",
+                      "data": null
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/member/me": {
+      "get": {
+        "tags": [
+          "member"
+        ],
+        "operationId": "findMe",
+        "summary": "내정보 조회",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "현재 로그인한 회원의 정보를 조회합니다.\n\n- `Authorization: Bearer {accessToken}` 헤더가 필요합니다.\n- 비밀번호(해시), 삭제 일시, 정지 이력, 약관 동의 이력 등은 응답에 포함되지 않습니다.\n- 토큰 오류는 토큰 검증 API와 같이 401(`UNAUTHORIZED`, `TOKEN_EXPIRED`, `INVALID_TOKEN`)입니다.\n- 토큰이 유효해도 회원이 탈퇴했거나 로그인할 수 없는 상태(비활성, 정지 등)이면 `INVALID_TOKEN`(401)입니다.",
+        "responses": {
+          "200": {
+            "description": "내정보 조회 성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommonResponseMemberMeResponse"
+                },
+                "examples": {
+                  "성공": {
+                    "summary": "활성 회원",
+                    "value": {
+                      "code": 200,
+                      "name": "OK",
+                      "message": "OK",
+                      "data": {
+                        "id": "0199f3a2-7c1e-7b52-9d3a-4f6e8a1b2c3d",
+                        "email": "choimory@example.com",
+                        "nickname": "choimory",
+                        "introduce": "안녕하세요",
+                        "status": "ACTIVATE",
+                        "authorities": [
+                          "MEMBER"
+                        ],
+                        "createdAt": "2026-11-28T09:00:00Z"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "조회 실패. 토큰이 없거나 만료되었거나 유효하지 않거나, 회원이 탈퇴 또는 로그인할 수 없는 상태",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommonResponseError"
+                },
+                "examples": {
+                  "토큰 없음": {
+                    "summary": "Authorization 헤더가 없거나 Bearer 방식이 아님",
+                    "value": {
+                      "code": 401,
+                      "name": "UNAUTHORIZED",
+                      "message": "Unauthorized",
+                      "data": null
+                    }
+                  },
+                  "만료된 토큰": {
+                    "summary": "Access Token 만료. Refresh Token으로 재발급(`/v1/member/reissue`)해야 합니다.",
+                    "value": {
+                      "code": 401,
+                      "name": "TOKEN_EXPIRED",
+                      "message": "만료된 토큰입니다.",
+                      "data": null
+                    }
+                  },
+                  "유효하지 않은 토큰": {
+                    "summary": "서명 오류, Refresh Token을 보냄, 로그아웃한(블랙리스트) 토큰 등",
+                    "value": {
+                      "code": 401,
+                      "name": "INVALID_TOKEN",
+                      "message": "유효하지 않은 토큰입니다.",
+                      "data": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "서버 오류. 블랙리스트를 확인하는 Redis 장애 시에도 인증하지 않고 500으로 응답합니다. (fail-closed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommonResponseError"
+                },
+                "examples": {
+                  "서버 오류": {
+                    "summary": "처리되지 않은 서버 오류",
+                    "value": {
+                      "code": 500,
+                      "name": "INTERNAL_SERVER_ERROR",
+                      "message": "Internal Server Error",
+                      "data": null
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -587,6 +798,138 @@
             "$ref": "#/components/schemas/MemberTokenResponse"
           }
         }
+      },
+      "MemberTokenVerifyResponse": {
+        "type": "object",
+        "description": "토큰 검증 응답. 검증에 실패하면 이 객체가 아닌 401 오류 응답이 내려갑니다.",
+        "properties": {
+          "valid": {
+            "type": "boolean",
+            "description": "토큰 유효 여부 (성공 응답에서는 항상 true)",
+            "example": true
+          },
+          "memberId": {
+            "type": "string",
+            "description": "토큰 소유 회원 ID",
+            "example": "0199f3a2-7c1e-7b52-9d3a-4f6e8a1b2c3d"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "토큰 만료 일시 (UTC)",
+            "example": "2026-11-28T11:30:00Z"
+          },
+          "expiresIn": {
+            "type": "integer",
+            "format": "int64",
+            "description": "토큰 만료까지 남은 시간(초)",
+            "example": 1799
+          }
+        }
+      },
+      "MemberMeResponse": {
+        "type": "object",
+        "description": "내정보 응답. 비밀번호 등 민감정보는 포함하지 않습니다.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "회원 ID",
+            "example": "0199f3a2-7c1e-7b52-9d3a-4f6e8a1b2c3d"
+          },
+          "email": {
+            "type": "string",
+            "description": "이메일",
+            "example": "choimory@example.com"
+          },
+          "nickname": {
+            "type": "string",
+            "description": "닉네임",
+            "example": "choimory"
+          },
+          "introduce": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "자기소개",
+            "example": "안녕하세요"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MemberStatus"
+          },
+          "authorities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "권한 코드 목록",
+            "example": [
+              "MEMBER"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "가입 일시 (UTC)",
+            "example": "2026-11-28T09:00:00Z"
+          }
+        }
+      },
+      "CommonResponseMemberTokenVerifyResponse": {
+        "type": "object",
+        "description": "성공 응답 (data: 토큰 검증 결과)",
+        "properties": {
+          "code": {
+            "type": "integer",
+            "description": "응답 코드",
+            "example": 200
+          },
+          "name": {
+            "type": "string",
+            "description": "응답 코드명",
+            "example": "OK"
+          },
+          "message": {
+            "type": "string",
+            "description": "응답 메시지",
+            "example": "OK"
+          },
+          "data": {
+            "$ref": "#/components/schemas/MemberTokenVerifyResponse"
+          }
+        }
+      },
+      "CommonResponseMemberMeResponse": {
+        "type": "object",
+        "description": "성공 응답 (data: 내정보)",
+        "properties": {
+          "code": {
+            "type": "integer",
+            "description": "응답 코드",
+            "example": 200
+          },
+          "name": {
+            "type": "string",
+            "description": "응답 코드명",
+            "example": "OK"
+          },
+          "message": {
+            "type": "string",
+            "description": "응답 메시지",
+            "example": "OK"
+          },
+          "data": {
+            "$ref": "#/components/schemas/MemberMeResponse"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "로그인 또는 재발급으로 받은 Access Token을 `Authorization: Bearer {accessToken}`으로 보냅니다."
       }
     }
   }

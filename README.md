@@ -5,8 +5,8 @@
 - Choimory 개발 회원 API 프로젝트다.
 - Java 21 기반 Spring Boot 회원 서버이며 Gradle 멀티 모듈로 구성한다.
 - 회원 도메인의 DB 설계(DDL)와 엔티티, DTO, enum, 공통 응답과 예외 핸들러, Flyway 마이그레이션이 구현되어 있다.
-- `member-api`는 회원가입, 로그인, 토큰 재발급, 로그아웃(JWT, Redis)이 구현되어 있고, 그 외 API(`authority`, `agreement`, `menu`와 query)는 도메인별 기본 구조(클래스와 필드만, 메소드 없음)만 있다.
-- 작업 히스토리는 `.agents/histories`를 참고한다. (DB 설계와 구현: `.agents/histories/2026/02/17/modeling`, API 기본 구조와 공통 응답, 예외: `.agents/histories/2026/10/14/api-base-structure`, Flyway 적용: `.agents/histories/2026/10/14/flyway-apply`, 회원가입, Spring Security, JWT, 로그인/로그아웃: `.agents/histories/2026/10/19/member-join-security-auth`, CORS: `.agents/histories/2026/10/20/cors`)
+- `member-api`는 회원가입, 로그인, 토큰 재발급, 로그아웃(JWT, Redis), 토큰 검증, 내정보 조회가 구현되어 있고, 그 외 API(`authority`, `agreement`, `menu`와 query)는 도메인별 기본 구조(클래스와 필드만, 메소드 없음)만 있다.
+- 작업 히스토리는 `.agents/histories`를 참고한다. (DB 설계와 구현: `.agents/histories/2026/02/17/modeling`, API 기본 구조와 공통 응답, 예외: `.agents/histories/2026/10/14/api-base-structure`, Flyway 적용: `.agents/histories/2026/10/14/flyway-apply`, 회원가입, Spring Security, JWT, 로그인/로그아웃: `.agents/histories/2026/10/19/member-join-security-auth`, CORS: `.agents/histories/2026/10/20/cors`, 토큰 검증·내정보 조회: `.agents/histories/2026/11/28/member-me-token-verify`)
 
 ## 기술 구성
 
@@ -127,7 +127,7 @@
 - 주입 관계는 Controller → Service → Handler → Repository이며 `@RequiredArgsConstructor`와 `private final` 필드로 생성자 주입한다. Handler는 자기 도메인의 Repository만 주입받고, Service는 다른 도메인의 Handler를 호출할 수 있다. (예: `MemberCommandService`가 `AuthorityCommandHandler`, `JwtCommandHandler` 호출) Security 필터는 컨트롤러·서비스 계층 밖이라 필요하면 핸들러를 직접 호출한다.
 - `payload` 패키지는 요청·응답(`payload/request`, `payload/response`)뿐 아니라 해당 도메인의 데이터 객체(`payload/dto`)와 enum(`payload/type`)을 모두 담는다. (엔티티와 1:1인 DTO는 `member-domain`의 `command/dto`)
 - command Repository는 루트 엔티티(Member, Authority, Agreement, Menu)마다 `JpaRepository<엔티티, String>`으로 두고, 필요하면 추가한다.
-- query Repository 패키지는 비어 있으며(`.gitkeep`) Elasticsearch 조회로 구현할 예정이다. query Handler는 Repository 없이 클래스만 있다.
+- query Repository 패키지는 비어 있으며(`.gitkeep`) Elasticsearch 조회로 구현할 예정이다. `MemberQueryHandler`만 예외적으로 member command의 `MemberRepository`를 재사용해 내정보를 조회한다.
 - 구현된 API는 아래 "인증과 보안"의 표를 참고한다. 그 외 도메인은 클래스와 필드만 있고 메소드는 없다.
 
 ### 회원가입 규칙
@@ -159,6 +159,8 @@ JWT(HS256) 기반 stateless 인증이며 Refresh Token과 Access Token 블랙리
 | `POST /v1/login` | `LoginFilter` | 불필요 | 로그인. Access Token과 Refresh Token 발급 |
 | `POST /v1/member/reissue` | `MemberCommandController` | 불필요 | Refresh Token으로 새 토큰 발급 (rotation) |
 | `POST /v1/logout` | `LogoutFilter` | 불필요 | 로그아웃. Refresh Token이 인증 기준 |
+| `GET /v1/member/token/verify` | `MemberQueryController` | Access Token | 토큰 검증. 프론트 서버가 로그인 여부 판단에 사용. 응답 `valid`, `memberId`, `expiresAt`, `expiresIn`. DB 조회 없이 JWT 필터가 검증한 클레임만 사용 |
+| `GET /v1/member/me` | `MemberQueryController` | Access Token | 내정보 조회. 비밀번호 등 민감정보 제외. 회원이 없거나 `ACTIVATE`가 아니면 `INVALID_TOKEN` 401 |
 
 - 그 외 모든 주소는 `Authorization: Bearer {accessToken}`이 필요하다. 토큰 오류는 만료 `TOKEN_EXPIRED`, 그 외 `INVALID_TOKEN`으로 401을 응답한다.
 - `SecurityConfig`: CSRF, 폼 로그인, HTTP Basic, 기본 로그아웃을 끄고 stateless 세션을 쓴다. `@EnableMethodSecurity`가 켜져 있다. 필터 순서는 `JwtAuthenticationFilter` → `LoginFilter` → `LogoutFilter`이며, 필터는 스프링 빈으로 등록하면 서블릿 필터로 한 번 더 등록되므로 `SecurityConfig`에서 직접 생성한다.
@@ -234,6 +236,7 @@ JWT(HS256) 기반 stateless 인증이며 Refresh Token과 Access Token 블랙리
   - `CommonExceptionTest`, `CommonExceptionHandlerTest`(member-api): 공통 예외와 예외별 응답. 예외를 던지는 테스트용 컨트롤러와 standalone MockMvc를 사용하며 Docker가 필요 없다.
   - `MemberJoinTest`(member-api): 회원가입, 입력 검증, 이메일·닉네임 중복(soft delete 포함), 동시 요청 유니크 위반의 409 변환
   - `MemberReissueTest`(member-api): 재발급 rotation, 재사용 거부, 최신 권한 반영, 정지·탈퇴 회원 거부, 만료·잘못된 토큰
+  - `MemberQueryTest`, `MemberQueryResponsesTest`(member-api): 토큰 검증·내정보 조회(정상, 토큰 없음·만료·위조·Refresh Token·블랙리스트, 민감정보 비노출, 삭제·정지 회원, CORS preflight와 서버 호출). 응답 변환은 Docker 불필요
   - `LoginTest`, `LogoutTest`(member-api): 로그인·로그아웃, 다중 로그인, 블랙리스트, 멱등, 계정 정보 비노출, 잘못된 요청
   - `SecurityConfigTest`, `JwtAuthenticationFilterTest`, `SecurityHandlersTest`(member-api): 열린 주소와 보호된 주소, 토큰 검증, 역할 인가, 401·403 응답
   - `CorsTest`(member-api): 허용·비허용 Origin의 preflight와 실제 요청, 401 응답의 CORS 헤더. `CorsPropertiesTest`(member-api): local, dev, prod yml의 허용 Origin 바인딩
